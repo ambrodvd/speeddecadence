@@ -11,6 +11,7 @@ from forceplate_norms import render_forceplate_norms
 from hr_summary import render as render_hr_summary
 from jump_height_compare import render_jump_height_compare
 from uphill_flat import render_uphill_flat
+from shoe_economy import render as render_shoe_economy
 
 st.set_page_config(
     page_title="AMBRO BIG DATA BROTHER",
@@ -133,13 +134,14 @@ def load_raw_only(files):
 # solo nel rerun del click e il risultato sparirebbe al widget successivo.
 st.divider()
 
-tab_dec, tab_slope, tab_cmp, tab_ef, tab_efb, tab_cpet, tab_fpn, tab_jh, tab_fc, tab_uf = st.tabs([
+tab_dec, tab_slope, tab_cmp, tab_ef, tab_efb, tab_cpet, tab_shoe, tab_fpn, tab_jh, tab_fc, tab_uf = st.tabs([
     "📉 Decadimento EFS per bucket",
     "📐 Studio pendenze FC / EFS",
     "🆚 Race plan vs gara reale",
     "💓 Efficiency Factor",
     "⏱️ EF a blocchi 15'",
     "🫁 CPET step & steady state",
+    "👟 Economia scarpe",
     "🏋️ Norme Force Plate",
     "🦘 Jump height FT vs NI",
     "❤️ Riepilogo FC",
@@ -191,6 +193,13 @@ with tab_cpet:
         render_cpet_analysis()
     else:
         st.info("☝️ Spunta la casella per eseguire l'analisi CPET a step.")
+
+with tab_shoe:
+    run_shoe = st.checkbox(RUN_PROMPT, value=False, key="run_shoe")
+    if run_shoe:
+        render_shoe_economy()
+    else:
+        st.info("☝️ Spunta la casella per confrontare l'economia di corsa tra scarpe.")
 
 with tab_fpn:
     run_fpn = st.checkbox(RUN_PROMPT, value=False, key="run_fpn")
