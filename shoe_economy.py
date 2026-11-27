@@ -20,6 +20,7 @@ import csv
 import hashlib
 import io
 import math
+from pathlib import Path
 import re
 
 import numpy as np
@@ -554,12 +555,46 @@ precisione.
 
 
 # ---------------------------------------------------------------- export PDF
-_PDF_CHARS = {"−": "-", "→": "»", "◀": "<", "▶": ">", "√": "radice di ", "≈": "~", "₁": "1",
-              " ": " ", " ": " "}
+# Stile Valchiusella Mountain Lab: intestazione blu notte, accento arancio, font Space Grotesk, logo.
+ASSETS = Path(__file__).resolve().parent / "assets"
+BRAND_DARK = "#203b4e"
+BRAND_ORANGE = "#e0522c"
+BRAND_GREY = "#6b7780"
+PDF_SHOE_COLORS = [BRAND_DARK, BRAND_ORANGE, "#2a9d8f", "#8e6c8a"]
+LAB_NAME = "Valchiusella Mountain Lab"
+LAB_SIGN = "Valchiusella Mountain Lab · Davide aka Ultranerd"
+
+_FONTS = {"regular": "Helvetica", "medium": "Helvetica-Bold", "bold": "Helvetica-Bold", "brand": False}
+_PDF_CHARS_ALWAYS = {"◀": "<", "▶": ">", " ": " ", " ": " "}
+_PDF_CHARS_FALLBACK = {"−": "-", "→": "»", "√": "radice di ", "≈": "~", "₁": "1"}
+
+
+def _register_fonts() -> dict:
+    """Space Grotesk dalla cartella assets/fonts; se manca, Helvetica."""
+    if _FONTS["brand"]:
+        return _FONTS
+    from reportlab.lib.fonts import addMapping
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    files = {k: ASSETS / "fonts" / f"SpaceGrotesk-{k.capitalize()}.ttf" for k in ("regular", "medium", "bold")}
+    if all(f.exists() for f in files.values()):
+        for k, f in files.items():
+            name = f"SpaceGrotesk-{k.capitalize()}"
+            if name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(name, str(f)))
+            _FONTS[k] = name
+        for bold, italic, key in ((0, 0, "regular"), (1, 0, "bold"), (0, 1, "regular"), (1, 1, "bold")):
+            addMapping("SpaceGrotesk", bold, italic, _FONTS[key])
+        _FONTS["brand"] = True
+    return _FONTS
 
 
 def _pdf_safe(text: str) -> str:
-    for k, v in _PDF_CHARS.items():
+    table = dict(_PDF_CHARS_ALWAYS)
+    if not _FONTS["brand"]:
+        table.update(_PDF_CHARS_FALLBACK)
+    for k, v in table.items():
         text = text.replace(k, v)
     return text
 
@@ -586,28 +621,34 @@ def _nice_step(span: float) -> float:
     return 50
 
 
-def _pdf_chart(ind, grp, swc, a, b, all_shoes, color_fn, title, width):
-    """Lo stesso grafico dell'app (punto = differenza, baffo = IC95%, gruppo ± DS) per il PDF."""
+def _pdf_shoe_color(shoe: str, all_shoes: list) -> str:
+    return PDF_SHOE_COLORS[all_shoes.index(shoe) % len(PDF_SHOE_COLORS)] if shoe in all_shoes else BRAND_GREY
+
+
+def _pdf_chart(ind, grp, swc, a, b, all_shoes, title, width):
+    """Lo stesso grafico dell'app (punto = differenza, baffo = IC95%, gruppo ± DS), stile del lab."""
     from reportlab.graphics.shapes import Circle, Drawing, Line, Polygon, Rect, String
     from reportlab.lib import colors
 
-    ca, cb, grey = color_fn(a, all_shoes), color_fn(b, all_shoes), "#8a8a8a"
-    rows = [dict(name=f"{r['Atleta']} · {r['Velocità (km/h)']:g} km/h",
-                 val=f"{r['Differenza (%)']:+.1f}%  (IC95% {r['IC95% basso (%)']:+.1f}; {r['IC95% alto (%)']:+.1f})",
+    f = _register_fonts()
+    ca, cb, grey = _pdf_shoe_color(a, all_shoes), _pdf_shoe_color(b, all_shoes), "#9aa3a9"
+    rows = [dict(name=f"{r['Atleta']}",
+                 sub=f"{r['Velocità (km/h)']:g} km/h · {r['Differenza (%)']:+.1f}% "
+                     f"(IC95% {r['IC95% basso (%)']:+.1f}; {r['IC95% alto (%)']:+.1f})",
                  x=r["Differenza (%)"], lo=r["IC95% basso (%)"], hi=r["IC95% alto (%)"], group=False)
             for _, r in ind.iterrows()]
     if pd.notna(grp.get("_lo")):
         sd = grp["DS tra atleti (%)"]
-        rows.append(dict(name="GRUPPO (media ± DS)",
-                         val=f"{grp['Differenza media (%)']:+.1f}% ± {sd:.1f}  (IC95% "
+        rows.append(dict(name="Gruppo (media ± DS)",
+                         sub=f"{grp['Differenza media (%)']:+.1f}% ± {sd:.1f} (IC95% "
                              f"{grp['IC95% basso (%)']:+.1f}; {grp['IC95% alto (%)']:+.1f})",
                          x=grp["Differenza media (%)"], lo=grp["IC95% basso (%)"], hi=grp["IC95% alto (%)"],
                          sd_lo=_pct(grp["_d"] - sd), sd_hi=_pct(grp["_d"] + sd), group=True))
 
     lim = max(max(abs(r["lo"]), abs(r["hi"])) for r in rows)
     lim = max(lim, swc) * 1.2
-    row_h, top, bottom, label_w = 30, 46, 34, 205
-    x0, x1 = label_w + 10, width - 10
+    row_h, top, bottom, label_w = 30, 44, 32, 170
+    x0, x1 = label_w + 12, width - 4
     h = top + len(rows) * row_h + bottom
     y_plot0, y_plot1 = bottom, bottom + len(rows) * row_h
 
@@ -615,42 +656,52 @@ def _pdf_chart(ind, grp, swc, a, b, all_shoes, color_fn, title, width):
         return x0 + (v + lim) / (2 * lim) * (x1 - x0)
 
     d = Drawing(width, h)
-    d.add(String(0, h - 12, _pdf_safe(title), fontName="Helvetica-Bold", fontSize=11))
-    d.add(Rect(X(-lim), y_plot0, X(0) - X(-lim), y_plot1 - y_plot0, fillColor=_tint(cb, 0.10), strokeColor=None))
-    d.add(Rect(X(0), y_plot0, X(lim) - X(0), y_plot1 - y_plot0, fillColor=_tint(ca, 0.10), strokeColor=None))
-    d.add(Rect(X(-swc), y_plot0, X(swc) - X(-swc), y_plot1 - y_plot0, fillColor=_tint(grey, 0.25), strokeColor=None))
-    d.add(String(X(-lim) + 2, y_plot1 + 6, f"< {b} più economica", fontName="Helvetica-Bold",
+    d.add(String(0, h - 13, _pdf_safe(title), fontName=f["bold"], fontSize=11,
+                 fillColor=colors.HexColor(BRAND_DARK)))
+    # due metà con sfumatura leggera del colore della scarpa più economica da quel lato
+    n_band = 24
+    for i in range(n_band):
+        t0, t1 = i / n_band, (i + 1) / n_band
+        d.add(Rect(X(-lim + t0 * lim), y_plot0, X(-lim + t1 * lim) - X(-lim + t0 * lim) + 0.3,
+                   y_plot1 - y_plot0, fillColor=_tint(cb, 0.22 * (1 - t0) + 0.04), strokeColor=None))
+        d.add(Rect(X(t0 * lim), y_plot0, X(t1 * lim) - X(t0 * lim) + 0.3,
+                   y_plot1 - y_plot0, fillColor=_tint(ca, 0.04 + 0.22 * t1), strokeColor=None))
+    d.add(Rect(X(-swc), y_plot0, X(swc) - X(-swc), y_plot1 - y_plot0, fillColor=_tint(grey, 0.30),
+               strokeColor=None))
+    d.add(String(X(-lim) + 2, y_plot1 + 6, f"< {b} più economica", fontName=f["bold"],
                  fontSize=12, fillColor=colors.HexColor(cb)))
-    d.add(String(X(lim) - 2, y_plot1 + 6, f"{a} più economica >", fontName="Helvetica-Bold",
+    d.add(String(X(lim) - 2, y_plot1 + 6, f"{a} più economica >", fontName=f["bold"],
                  fontSize=12, fillColor=colors.HexColor(ca), textAnchor="end"))
 
     step = _nice_step(2 * lim)
     t = -math.floor(lim / step) * step
     while t <= lim + 1e-9:
-        d.add(Line(X(t), y_plot0, X(t), y_plot0 - 3, strokeColor=colors.black, strokeWidth=0.5))
-        d.add(String(X(t), y_plot0 - 12, f"{t:g}", fontName="Helvetica", fontSize=7.5, textAnchor="middle"))
+        d.add(Line(X(t), y_plot0, X(t), y_plot1, strokeColor=colors.white, strokeWidth=0.6))
+        d.add(String(X(t), y_plot0 - 11, f"{t:g}", fontName=f["regular"], fontSize=7.5, textAnchor="middle",
+                     fillColor=colors.HexColor(BRAND_GREY)))
         t += step
-    d.add(Line(X(0), y_plot0, X(0), y_plot1, strokeColor=colors.HexColor(grey), strokeWidth=1.2))
-    d.add(String((x0 + x1) / 2, 2, f"Differenza {b} vs {a} (%)", fontName="Helvetica", fontSize=8,
-                 textAnchor="middle"))
+    d.add(Line(X(0), y_plot0, X(0), y_plot1, strokeColor=colors.HexColor(BRAND_DARK), strokeWidth=1))
+    d.add(String((x0 + x1) / 2, 2, f"Differenza {b} vs {a} (%)", fontName=f["regular"], fontSize=8,
+                 textAnchor="middle", fillColor=colors.HexColor(BRAND_GREY)))
 
     for i, r in enumerate(rows):
         yc = y_plot1 - (i + 0.5) * row_h
         c = colors.HexColor(ca if r["lo"] > 0 else cb if r["hi"] < 0 else grey)
-        font = "Helvetica-Bold" if r["group"] else "Helvetica"
-        d.add(String(label_w, yc + 2, _pdf_safe(r["name"]), fontName=font, fontSize=8, textAnchor="end"))
-        d.add(String(label_w, yc - 8, _pdf_safe(r["val"]), fontName="Helvetica", fontSize=7.5, textAnchor="end"))
+        d.add(String(label_w, yc + 2, _pdf_safe(r["name"]), fontName=f["bold"], fontSize=8.5, textAnchor="end",
+                     fillColor=colors.HexColor(BRAND_DARK)))
+        d.add(String(label_w, yc - 8, _pdf_safe(r["sub"]), fontName=f["regular"], fontSize=7, textAnchor="end",
+                     fillColor=colors.HexColor(BRAND_GREY)))
         if r["group"]:
-            d.add(Line(X(r["sd_lo"]), yc, X(r["sd_hi"]), yc, strokeColor=c, strokeWidth=7, strokeOpacity=0.45))
-        d.add(Line(X(r["lo"]), yc, X(r["hi"]), yc, strokeColor=c, strokeWidth=1.3))
+            d.add(Line(X(r["sd_lo"]), yc, X(r["sd_hi"]), yc, strokeColor=c, strokeWidth=7, strokeOpacity=0.4))
+        d.add(Line(X(r["lo"]), yc, X(r["hi"]), yc, strokeColor=c, strokeWidth=1.4))
         for xe in (r["lo"], r["hi"]):
-            d.add(Line(X(xe), yc - 4, X(xe), yc + 4, strokeColor=c, strokeWidth=1.3))
+            d.add(Line(X(xe), yc - 4, X(xe), yc + 4, strokeColor=c, strokeWidth=1.4))
         if r["group"]:
-            xm, s_ = X(r["x"]), 6
+            xm, s_ = X(r["x"]), 6.5
             d.add(Polygon([xm, yc + s_, xm + s_, yc, xm, yc - s_, xm - s_, yc], fillColor=c,
-                          strokeColor=colors.white, strokeWidth=0.6))
+                          strokeColor=colors.white, strokeWidth=1))
         else:
-            d.add(Circle(X(r["x"]), yc, 4, fillColor=c, strokeColor=colors.white, strokeWidth=0.6))
+            d.add(Circle(X(r["x"]), yc, 4.5, fillColor=c, strokeColor=colors.white, strokeWidth=1))
     return d
 
 
@@ -659,8 +710,10 @@ def _pdf_table(df: pd.DataFrame, styles, font_size=7.5, col_widths=None, col_bg:
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.platypus import Paragraph, Table, TableStyle
 
-    cell = ParagraphStyle("cell", parent=styles["BodyText"], fontSize=font_size, leading=font_size + 2)
-    head = ParagraphStyle("head", parent=cell, fontName="Helvetica-Bold")
+    f = _register_fonts()
+    cell = ParagraphStyle("cell", parent=styles["BodyText"], fontName=f["regular"], fontSize=font_size,
+                          leading=font_size + 2, textColor=colors.HexColor("#1e2a32"))
+    head = ParagraphStyle("head", parent=cell, fontName=f["bold"], textColor=colors.white)
 
     def fmt(v):
         if isinstance(v, (float, np.floating)):
@@ -675,50 +728,98 @@ def _pdf_table(df: pd.DataFrame, styles, font_size=7.5, col_widths=None, col_bg:
     data += [[Paragraph(_md_to_rl(fmt(v)), cell) for v in row] for row in df.itertuples(index=False)]
     t = Table(data, colWidths=col_widths, repeatRows=1)
     t.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8e8e8")),
-        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#b0b0b0")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(BRAND_DARK)),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f3f5f6")]),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.3, colors.HexColor("#d5dadd")),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
     ]))
     for col_name, hex_color in (col_bg or {}).items():
         if col_name in df.columns:
             j = list(df.columns).index(col_name)
-            t.setStyle(TableStyle([("BACKGROUND", (j, 0), (j, -1), _tint(hex_color, 0.25))]))
+            t.setStyle(TableStyle([("BACKGROUND", (j, 1), (j, -1), _tint(hex_color, 0.16))]))
     return t
 
 
 def build_pdf(report: list, res: pd.DataFrame, a: str, b: str, all_shoes: list, color_fn, meta: dict) -> bytes:
     from datetime import date
 
+    from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
-    buf = io.BytesIO()
-    margin = 14 * mm
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=margin, rightMargin=margin,
-                            topMargin=margin, bottomMargin=margin,
-                            title=f"Confronto scarpe {b} vs {a}")
-    width = A4[0] - 2 * margin
-    st_ = getSampleStyleSheet()
-    body = ParagraphStyle("body", parent=st_["BodyText"], fontSize=9, leading=12)
-    small = ParagraphStyle("small", parent=body, fontSize=8, leading=10.5)
-    bullet = ParagraphStyle("bullet", parent=small, leftIndent=10, bulletIndent=2)
-    h1, h2, h3 = st_["Title"], st_["Heading2"], ParagraphStyle("h3", parent=st_["Heading4"], spaceBefore=6)
+    f = _register_fonts()
+    page_w, page_h = A4
+    margin = 15 * mm
+    header_h = 112
+    title = f"Confronto scarpe {b} vs {a}"
+    logo = ASSETS / "logo_vmh.png"
 
-    el = [Paragraph(_md_to_rl(f"Economia di corsa — confronto scarpe {b} vs {a}"), h1)]
-    info = [f"Report generato il {date.today():%d/%m/%Y}."]
+    tests = meta.get("tests", [])
+    dates = sorted({dt for _, dt, _ in tests})
+    athletes = " · ".join(ath for ath, _, _ in tests)
+    date_line = " · ".join(x for x in (" – ".join(dates), LAB_NAME) if x)
+
+    def _header(canv, doc_):
+        canv.saveState()
+        canv.setFillColor(colors.HexColor(BRAND_DARK))
+        canv.rect(0, page_h - header_h, page_w, header_h, stroke=0, fill=1)
+        canv.setFillColor(colors.white)
+        canv.setFont(f["bold"], 24)
+        canv.drawString(margin, page_h - 44, _pdf_safe(title))
+        canv.setFont(f["regular"], 10)
+        canv.drawString(margin, page_h - 63, "Economia di corsa e costo energetico a velocità ultra e maratona")
+        canv.setFont(f["bold"], 9.5)
+        canv.drawString(margin, page_h - 82, _pdf_safe(athletes))
+        canv.setFont(f["regular"], 9)
+        canv.drawString(margin, page_h - 96, _pdf_safe(date_line))
+        if logo.exists():
+            size = 80
+            canv.drawImage(str(logo), page_w - margin - size, page_h - header_h + (header_h - size) / 2,
+                           width=size, height=size, mask="auto")
+        canv.restoreState()
+        _footer(canv, doc_)
+
+    def _footer(canv, doc_):
+        canv.saveState()
+        canv.setFont(f["regular"], 7.5)
+        canv.setFillColor(colors.HexColor(BRAND_GREY))
+        canv.drawString(margin, 9 * mm, LAB_SIGN)
+        canv.drawRightString(page_w - margin, 9 * mm, f"{title} · pag. {doc_.page}")
+        canv.restoreState()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=margin, rightMargin=margin,
+                            topMargin=margin, bottomMargin=16 * mm, title=title, author=LAB_SIGN)
+    width = page_w - 2 * margin
+    st_ = getSampleStyleSheet()
+    dark = colors.HexColor(BRAND_DARK)
+    body = ParagraphStyle("body", parent=st_["BodyText"], fontName=f["regular"], fontSize=9, leading=12.5,
+                          textColor=colors.HexColor("#1e2a32"))
+    small = ParagraphStyle("small", parent=body, fontSize=7.8, leading=10.5, textColor=colors.HexColor(BRAND_GREY))
+    bullet = ParagraphStyle("bullet", parent=body, fontSize=8.3, leading=11.3, leftIndent=11, bulletIndent=2)
+    h2 = ParagraphStyle("h2", parent=body, fontName=f["bold"], fontSize=16, leading=20, textColor=dark,
+                        spaceBefore=10, spaceAfter=4)
+    h3 = ParagraphStyle("h3", parent=body, fontName=f["bold"], fontSize=10.5, leading=14, textColor=dark,
+                        spaceBefore=7, spaceAfter=2)
+
+    el = [Spacer(1, header_h - margin + 6)]
+    info = [f"Report del {date.today():%d/%m/%Y}."]
     if meta.get("trim_s") is not None:
-        info.append(f"Taglio iniziale di ogni prova: {_mmss(meta['trim_s'])} (passi da {STEP_S} s).")
-    for ath, dt, mass in meta.get("tests", []):
-        info.append(f"**{ath}** — test del {dt}, massa {mass:.1f} kg")
+        info.append(f"Taglio iniziale di ogni prova: **{_mmss(meta['trim_s'])}** (passi da {STEP_S} s).")
+    info.append(f"Valori negativi = **{b} più economica** di {a}; valori positivi = **{a} più economica** di {b}.")
     for line in info:
         el.append(Paragraph(_md_to_rl(line), body))
-    el.append(Paragraph(_md_to_rl(f"Valori negativi = {b} più economica di {a}."), small))
+    if tests:
+        el.append(Paragraph(_md_to_rl("  ·  ".join(f"**{ath}** test del {dt}, {mass:.1f} kg"
+                                                 for ath, dt, mass in tests)), small))
 
-    for rep in report:
-        el.append(Spacer(1, 8))
+    bg = {P_T: BRAND_DARK, L_T: BRAND_DARK, P_F: BRAND_ORANGE, L_F: BRAND_ORANGE}
+    for i_rep, rep in enumerate(report):
+        if i_rep > 0:
+            el.append(PageBreak())
         el.append(Paragraph(_md_to_rl(rep["name"]), h2))
         hop = rep["hop"]
         swc_txt = (f"Soglia di differenza rilevante: **{rep['swc']:g}%** (Hopkins: 0,2 × DS tra atleti "
@@ -730,17 +831,20 @@ def build_pdf(report: list, res: pd.DataFrame, a: str, b: str, all_shoes: list, 
             el.append(Paragraph(_md_to_rl(lines[0]), h3))
             for ln in lines[1:]:
                 el.append(Paragraph(_md_to_rl(ln.lstrip("- ")), bullet, bulletText="•"))
-        bg = {P_T: "#1f77b4", L_T: "#1f77b4", P_F: "#ff7f0e", L_F: "#ff7f0e"}
         el.append(Paragraph("Per singolo atleta", h3))
         el.append(Paragraph(_md_to_rl(f"Colonne blu = **test t**: {Q_T}"), small))
-        el.append(_pdf_table(individual_table(rep["results"], a, b), st_, col_bg=bg))
+        el.append(_pdf_table(individual_table(rep["results"], a, b), st_, col_bg=bg,
+                             col_widths=[62, 42, 66, 44, 44, 52, 60, 42, 92]))
         el.append(Paragraph("Tutti gli atleti", h3))
-        el.append(Paragraph(_md_to_rl(f"Colonne blu = **test t**: {Q_T}  ·  Colonne arancio = **test F**: {Q_F}"), small))
-        el.append(_pdf_table(group_table(rep["results"]), st_, col_bg=bg))
+        el.append(Paragraph(_md_to_rl(f"Colonne blu = **test t**: {Q_T}  ·  Colonne arancio = **test F**: {Q_F}"),
+                            small))
+        el.append(_pdf_table(group_table(rep["results"]), st_, col_bg=bg,
+                             col_widths=[64, 34, 52, 56, 44, 24, 42, 62, 42, 90]))
         for lab, r in rep["results"].items():
-            el.append(Spacer(1, 8))
-            el.append(KeepTogether([_pdf_chart(r["ind"], r["grp"], rep["swc"], a, b, all_shoes, color_fn,
+            el.append(Spacer(1, 10))
+            el.append(KeepTogether([_pdf_chart(r["ind"], r["grp"], rep["swc"], a, b, all_shoes,
                                                f"{rep['name']} · {lab}", width)]))
+        el.append(Spacer(1, 4))
         el.append(Paragraph(_md_to_rl(
             "Punto = differenza media; baffo sottile = IC95%; nel gruppo la barra spessa = ± DS tra atleti. "
             "Grigio = non distinguibile dal rumore; colorato = quella scarpa è più economica oltre il rumore. "
@@ -749,9 +853,9 @@ def build_pdf(report: list, res: pd.DataFrame, a: str, b: str, all_shoes: list, 
     el.append(PageBreak())
     el.append(Paragraph("Valori di steady state per prova", h2))
     spec = [  # colonna, intestazione PDF, decimali, larghezza (pt)
-        ("Atleta", "Atleta", None, 72), ("Andatura", "Andatura", None, 46),
+        ("Atleta", "Atleta", None, 74), ("Andatura", "Andatura", None, 46),
         ("Velocità (km/h)", "km/h", 0, 28), ("Scarpa", "Scarpa", None, 36), ("Ripetizione", "Prova", 0, 32),
-        ("Inizio", "Inizio", None, 42), ("Passi usati", "Passi", 0, 32),
+        ("Inizio", "Inizio", None, 42), ("Passi usati", "Passi", 0, 30),
         ("Economia (mL/kg/km)", "Economia (mL/kg/km)", 1, 50), ("Costo (kcal/kg/min)", "Costo (kcal/kg/min)", 3, 46),
         ("VO2 (mL/kg/min)", "VO2 (mL/kg/min)", 1, 42), ("RQ", "RQ", 2, 28), ("FC (bpm)", "FC (bpm)", 0, 30),
         ("CV VO2 (%)", "CV VO2 (%)", 1, 30),
@@ -763,7 +867,7 @@ def build_pdf(report: list, res: pd.DataFrame, a: str, b: str, all_shoes: list, 
     })
     el.append(_pdf_table(ss_tab, st_, font_size=7, col_widths=[w for *_, w in spec]))
 
-    el.append(Spacer(1, 10))
+    el.append(PageBreak())
     el.append(Paragraph("Come viene calcolata la statistica", h2))
     for par in [p_.strip() for p_ in method_text(a, b).split("\n\n") if p_.strip()]:
         # blocchi: testo normale + elenchi puntati ("- ..."; le righe rientrate continuano il punto)
@@ -786,7 +890,7 @@ def build_pdf(report: list, res: pd.DataFrame, a: str, b: str, all_shoes: list, 
                 el.append(Paragraph(_md_to_rl(txt), body))
         el.append(Spacer(1, 3))
 
-    doc.build(el)
+    doc.build(el, onFirstPage=_header, onLaterPages=_footer)
     return buf.getvalue()
 
 
