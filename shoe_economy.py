@@ -435,6 +435,37 @@ def noise_text(lab: str, r: dict) -> str:
     return "\n".join(out)
 
 
+# Domande e colonne dei due test
+Q_T = "Una scarpa è più economica dell'altra?"
+Q_F = "C'è differenza nella risposta tra gli atleti?"
+P_T, L_T = "p (test t)", "Lettura (test t)"
+P_F, L_F = "p (test F)", "Lettura (test F)"
+BG_T = "rgba(31, 119, 180, 0.22)"   # blu: test t
+BG_F = "rgba(255, 127, 14, 0.22)"   # arancio: test F
+
+
+def _verdict_f(p: float) -> str:
+    if p is None or not np.isfinite(p):
+        return "–"
+    return "Sì: gli atleti rispondono in modo diverso" if p < 0.05 else "Nessuna evidenza di risposte diverse"
+
+
+def style_tests(df: pd.DataFrame):
+    """Colora le colonne p/lettura del test t (blu) e del test F (arancio)."""
+    sty = df.style.format(precision=3)
+    t_cols = [c for c in (P_T, L_T) if c in df.columns]
+    f_cols = [c for c in (P_F, L_F) if c in df.columns]
+    if t_cols:
+        sty = sty.set_properties(subset=t_cols, **{"background-color": BG_T})
+    if f_cols:
+        sty = sty.set_properties(subset=f_cols, **{"background-color": BG_F})
+    return sty
+
+
+TESTS_LEGEND = (f":blue-background[**Test t** — {Q_T}]   "
+                f":orange-background[**Test F** — {Q_F}]")
+
+
 def individual_table(results: dict, a: str, b: str) -> pd.DataFrame:
     irows = []
     for lab, r in results.items():
@@ -444,7 +475,7 @@ def individual_table(results: dict, a: str, b: str) -> pd.DataFrame:
                 f"Media {a}": t[f"Media {a}"], f"Media {b}": t[f"Media {b}"],
                 "Differenza (%)": t["Differenza (%)"],
                 "IC95% (%)": f"{t['IC95% basso (%)']:+.1f} ; {t['IC95% alto (%)']:+.1f}",
-                "p": _fmt_p(t["p"]), "Lettura": t["Lettura"],
+                P_T: _fmt_p(t["p"]), L_T: t["Lettura"],
             })
     return pd.DataFrame(irows).sort_values("Atleta", kind="stable")
 
@@ -459,63 +490,71 @@ def group_table(results: dict) -> pd.DataFrame:
             "IC95% (%)": (f"{g['IC95% basso (%)']:+.1f} ; {g['IC95% alto (%)']:+.1f}"
                           if pd.notna(g.get("_lo")) else "–"),
             "DS tra atleti (%)": g.get("DS tra atleti (%)", np.nan), "gdl": g.get("gdl", np.nan),
-            "p": _fmt_p(g.get("p", np.nan)),
-            "Risposte diverse tra atleti? p": _fmt_p(g.get("Risposte diverse tra atleti? p", np.nan)),
-            "Lettura": g.get("Lettura", "–"),
+            P_T: _fmt_p(g.get("p", np.nan)),
+            L_T: g.get("Lettura", "–"),
+            P_F: _fmt_p(g.get("Risposte diverse tra atleti? p", np.nan)),
+            L_F: _verdict_f(g.get("Risposte diverse tra atleti? p", np.nan)),
         })
     return pd.DataFrame(grows)
 
 
 def method_text(a: str, b: str) -> str:
     return f"""
+**Concetti di base**
+
 **Condizione.** Le prove 1 e 2 con una singola scarpa, per un atleta, a un'andatura, formano una
 condizione; la media delle due prove è la media della condizione. Le scarpe si confrontano
 confrontando le medie delle condizioni dello stesso atleta.
 
 **Scala logaritmica.** I calcoli sono fatti su 100·ln(valore) e riportati alla fine in % reale.
-Così le differenze sono simmetriche (N vs M e M vs N danno lo stesso numero con segno opposto) e il
+Così le differenze sono simmetriche ({b} vs {a} e {a} vs {b} danno lo stesso numero con segno opposto) e il
 rumore, che in fisiologia è proporzionale al valore, diventa un CV% confrontabile tra atleti diversi.
 
-**Eliminazione dell'errore sistematico.** Il typical error (rumore di misura) si ricava dalla
-differenza tra prova 2 e prova 1 di ogni condizione (metodo Hopkins). Prima si toglie lo spostamento
+**Le domande e come rispondiamo**
+
+**1. Quanto è grande il rumore di misura? → typical error (metodo Hopkins).**
+Si ricava dalla differenza tra prova 2 e prova 1 di ogni condizione. Prima si toglie lo spostamento
 medio tra le due prove (adattamento o familiarizzazione con il test, riscaldamento, deriva dovuta alla
-fatica), che vale per tutte le condizioni: resta solo
-la parte casuale. Lo spostamento non altera il confronto tra scarpe, perché ogni scarpa ha una prova 1 e una prova 2.
+fatica), che vale per tutte le condizioni: resta solo la parte casuale. Se questo spostamento è reale lo
+dice un test t (p dell'effetto sistematico). Lo spostamento non altera il confronto tra scarpe, perché ogni
+scarpa ha una prova 1 e una prova 2.
 
-**t di Student.** Ogni confronto è una differenza divisa per il suo errore standard (t). Con pochi dati
-si usa la distribuzione t di Student invece della normale: tiene conto che il rumore è stimato da
-pochi gradi di libertà, e allarga gli intervalli di conseguenza.
+**2. Quale differenza consideriamo rilevante? → soglia di Hopkins.**
+0,2 × la deviazione standard tra atleti dell'economia (mL/kg/km), separatamente per andatura, applicata
+sia all'economia sia al costo. Il costo in kcal/kg/min non si usa per la soglia perché dipende dalla
+velocità scelta per ogni atleta. Il valore proposto si può arrotondare o modificare.
 
-**Singolo atleta e gruppo.** I dati del singolo atleta vengono confrontati con il rumore di misura:
-osserviamo così se quel giorno l'atleta ha avuto un effetto reale nel cambiare le scarpe.
-I dati del gruppo, invece, si confrontano con la variabilità tra atleti (t-test sulle differenze
-individuali), indicandoci così se l'effetto del cambiare le scarpe vale in generale.
+**3. {Q_T} → test t di Student** (colonne blu).
+- *Singolo atleta:* la differenza tra le medie delle due condizioni si confronta con il rumore di
+  misura: osserviamo così se quel giorno l'atleta ha avuto un effetto reale nel cambiare le scarpe.
+- *Gruppo:* le differenze individuali si confrontano con la variabilità tra atleti (t-test sulle
+  differenze individuali), indicandoci così se l'effetto del cambiare le scarpe vale in generale.
+- Si usa la t di Student invece della normale perché il rumore è stimato da pochi gradi di libertà:
+  gli intervalli si allargano di conseguenza.
+- Il risultato è un intervallo di confidenza al 95%: indica tra quali valori si trova, con buona
+  sicurezza, la vera differenza tra le scarpe. Se sta tutto da una parte dello zero la differenza è
+  significativa (p < 0,05); in più mostra quanto è grande l'effetto e quanto è precisa la stima.
+- Lettura: intervallo tutto dentro la soglia → *Equivalenti*; tutto sotto zero → *{b} più economica*;
+  tutto sopra zero → *{a} più economica*; altrimenti → *Non distinguibile dal rumore*.
 
-**Test F (Fisher-Snedecor).** Verifica se l'effetto del cambio di scarpa varia da un atleta all'altro
-più di quanto possa spiegare il solo rumore di misura. p basso = la scarpa agisce in modo diverso da
-atleta ad atleta, e conta più la lettura individuale della media di gruppo.
+**4. {Q_F} → test F di Fisher-Snedecor** (colonne arancio).
+Confronta quanto le differenze tra le scarpe variano da un atleta all'altro con quanto varierebbero per
+il solo rumore di misura.
+- p < 0,05 → *Sì: gli atleti rispondono in modo diverso*: conta più la lettura del singolo atleta che
+  la media di gruppo.
+- p ≥ 0,05 → *Nessuna evidenza di risposte diverse*: la media di gruppo rappresenta bene gli atleti.
+  Non dimostra che rispondano tutti allo stesso modo, perché con pochi atleti il test ha poca potenza.
 
-**Intervallo di confidenza al 95%.** Indica tra quali valori si trova, con buona sicurezza, la vera
-differenza tra le due scarpe. Se l'intervallo sta tutto da una parte dello zero, la differenza è
-significativa (p < 0,05). Lo riportiamo perché, oltre a dire *se* c'è una differenza, mostra *quanto*
-è grande e quanto siamo sicuri di quel valore: un intervallo stretto è una stima precisa, uno largo no.
+**Limiti**
 
-**Soglia di differenza rilevante e lettura automatica.** La soglia è la differenza minima che
-consideriamo rilevante. Si calcola con il metodo di Hopkins: 0,2 × la deviazione standard tra atleti
-dell'economia (mL/kg/km), separatamente per andatura, e si applica sia all'economia sia al costo.
-Il costo in kcal/kg/min non si usa per la soglia perché dipende dalla velocità scelta per ogni atleta.
-Il valore proposto si può arrotondare o modificare. Intervallo tutto dentro la soglia → *Equivalenti*;
-tutto sotto zero → *{b} più economica*; tutto sopra zero → *{a} più economica*; altrimenti →
-*Non distinguibile dal rumore*.
-
-**Limiti.** Le prove doppie sono nella stessa sessione: il rumore è entro giornata e tra giorni
-diversi sarebbe più alto. Con pochi atleti il confronto di gruppo e il test F hanno poca potenza,
-e anche la soglia di Hopkins è stimata con poca precisione.
+Le prove doppie sono nella stessa sessione: il rumore è entro giornata e tra giorni diversi sarebbe più
+alto. Con pochi atleti il confronto di gruppo, il test F e la soglia di Hopkins sono stimati con poca
+precisione.
 """
 
 
 # ---------------------------------------------------------------- export PDF
-_PDF_CHARS = {"−": "-", "→": "->", "◀": "<", "▶": ">", "√": "radice di ", "≈": "~", "₁": "1",
+_PDF_CHARS = {"−": "-", "→": "»", "◀": "<", "▶": ">", "√": "radice di ", "≈": "~", "₁": "1",
               " ": " ", " ": " "}
 
 
@@ -615,7 +654,7 @@ def _pdf_chart(ind, grp, swc, a, b, all_shoes, color_fn, title, width):
     return d
 
 
-def _pdf_table(df: pd.DataFrame, styles, font_size=7.5, col_widths=None):
+def _pdf_table(df: pd.DataFrame, styles, font_size=7.5, col_widths=None, col_bg: dict | None = None):
     from reportlab.lib import colors
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.platypus import Paragraph, Table, TableStyle
@@ -641,6 +680,10 @@ def _pdf_table(df: pd.DataFrame, styles, font_size=7.5, col_widths=None):
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ]))
+    for col_name, hex_color in (col_bg or {}).items():
+        if col_name in df.columns:
+            j = list(df.columns).index(col_name)
+            t.setStyle(TableStyle([("BACKGROUND", (j, 0), (j, -1), _tint(hex_color, 0.25))]))
     return t
 
 
@@ -687,10 +730,13 @@ def build_pdf(report: list, res: pd.DataFrame, a: str, b: str, all_shoes: list, 
             el.append(Paragraph(_md_to_rl(lines[0]), h3))
             for ln in lines[1:]:
                 el.append(Paragraph(_md_to_rl(ln.lstrip("- ")), bullet, bulletText="•"))
+        bg = {P_T: "#1f77b4", L_T: "#1f77b4", P_F: "#ff7f0e", L_F: "#ff7f0e"}
         el.append(Paragraph("Per singolo atleta", h3))
-        el.append(_pdf_table(individual_table(rep["results"], a, b), st_))
+        el.append(Paragraph(_md_to_rl(f"Colonne blu = **test t**: {Q_T}"), small))
+        el.append(_pdf_table(individual_table(rep["results"], a, b), st_, col_bg=bg))
         el.append(Paragraph("Tutti gli atleti", h3))
-        el.append(_pdf_table(group_table(rep["results"]), st_))
+        el.append(Paragraph(_md_to_rl(f"Colonne blu = **test t**: {Q_T}  ·  Colonne arancio = **test F**: {Q_F}"), small))
+        el.append(_pdf_table(group_table(rep["results"]), st_, col_bg=bg))
         for lab, r in rep["results"].items():
             el.append(Spacer(1, 8))
             el.append(KeepTogether([_pdf_chart(r["ind"], r["grp"], rep["swc"], a, b, all_shoes, color_fn,
@@ -720,7 +766,24 @@ def build_pdf(report: list, res: pd.DataFrame, a: str, b: str, all_shoes: list, 
     el.append(Spacer(1, 10))
     el.append(Paragraph("Come viene calcolata la statistica", h2))
     for par in [p_.strip() for p_ in method_text(a, b).split("\n\n") if p_.strip()]:
-        el.append(Paragraph(_md_to_rl(" ".join(par.split("\n"))), body))
+        # blocchi: testo normale + elenchi puntati ("- ..."; le righe rientrate continuano il punto)
+        blocks = []
+        for line in par.split("\n"):
+            if line.startswith("- "):
+                blocks.append(["bullet", line[2:].strip()])
+            elif line.startswith("  ") and blocks and blocks[-1][0] == "bullet":
+                blocks[-1][1] += " " + line.strip()
+            elif blocks and blocks[-1][0] == "text":
+                blocks[-1][1] += " " + line.strip()
+            else:
+                blocks.append(["text", line.strip()])
+        for kind, txt in blocks:
+            if kind == "bullet":
+                el.append(Paragraph(_md_to_rl(txt), bullet, bulletText="•"))
+            elif re.fullmatch(r"\*\*[^*]+\*\*", txt):
+                el.append(Paragraph(_md_to_rl(txt), h3))
+            else:
+                el.append(Paragraph(_md_to_rl(txt), body))
         el.append(Spacer(1, 3))
 
     doc.build(el)
@@ -812,12 +875,14 @@ def render_comparison(res: pd.DataFrame, all_shoes: list, color_fn, meta: dict |
 
         # per singolo atleta: una tabella con entrambe le variabili
         st.markdown("**Per singolo atleta**")
+        st.caption(f":blue-background[**Test t** — {Q_T}]")
         itab = individual_table(results, a, b)
-        st.dataframe(itab.round(3), width="stretch", hide_index=True)
+        st.dataframe(style_tests(itab), width="stretch", hide_index=True)
 
         # gruppo
         st.markdown("**Tutti gli atleti**")
-        st.dataframe(group_table(results).round(3), width="stretch", hide_index=True)
+        st.caption(TESTS_LEGEND)
+        st.dataframe(style_tests(group_table(results)), width="stretch", hide_index=True)
 
         for lab, r in results.items():
             _diff_chart(r["ind"], r["grp"], swc, a, b, all_shoes, color_fn,
